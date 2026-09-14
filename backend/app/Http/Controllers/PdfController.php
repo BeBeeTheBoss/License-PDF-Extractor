@@ -334,7 +334,7 @@ class PdfController extends Controller
                     'Unit Code',
                     'Unit Price',
                     'Quantity',
-                    'Value(USD)',
+                    'Value('.$metadata['value_currency'].')',
                 ];
                 foreach ($oilRows as $row) {
                     $values[] = [
@@ -1652,7 +1652,7 @@ class PdfController extends Controller
                     'Unit Code',
                     'Unit Price',
                     'Quantity',
-                    'Value(USD)',
+                    'Value('.$metadata['value_currency'].')',
                 ]);
 
                 foreach ($oilRows as $row) {
@@ -1876,9 +1876,13 @@ class PdfController extends Controller
             'total_cif_kyats' => '',
             'start_valid_date' => '',
             'last_valid_date' => '',
+            'value_currency' => 'USD',
         ];
 
-        if (preg_match('/Licence\s*No\.?\s*([A-Z0-9-]+)(?:\s*\((\d{2}\/\d{2}\/\d{4})\))?/i', $normalizedText, $m)) {
+        // Keep the value on the same physical line as the label. Using \s here
+        // would cross a newline and mistake the next registration number for a
+        // blank Licence No.
+        if (preg_match('/Licence[ \t]*No\.?[ \t]+([A-Z][A-Z0-9-]*\d[A-Z0-9-]*)(?:[ \t]*\((\d{2}\/\d{2}\/\d{4})\))?/i', $normalizedText, $m)) {
             $metadata['licence'] = $m[1];
             $metadata['document_date'] = $m[2] ?? '';
         }
@@ -1887,18 +1891,24 @@ class PdfController extends Controller
             $metadata['document_no'] = strtoupper($m[1]);
         }
 
-        if (preg_match('/Registration[^\n]*\(.*?Valid.*?Date.*?\)/i', $normalizedText, $m)) {
-            $metadata['registration_valid_date'] = trim($m[0]);
+        // In the standard YGN layout the registration value is printed on the
+        // line immediately below the combined Importer/Registration/Licence labels.
+        if (preg_match('/2\.\s*Registration\s*No\s*\/\s*Valid\s*Date.*?7\.\s*Licence\s*No\.?[^\n]*\n[ \t]*([0-9]{6,}[ \t]*(?:\(\d{2}\/\d{2}\/\d{4}\))?)/i', $normalizedText, $m)) {
+            $metadata['registration_valid_date'] = trim($m[1]);
         }
 
         if (preg_match('/1\.\s*Importer\s*\(Name\s*&\s*Address\)(.*?)(?:\n3\.\s*Consignor|\z)/is', $normalizedText, $m)) {
             $importerBlock = (string) $m[1];
 
             if (preg_match('/^(.*?)7\.\s*Licence\s*No\.?/is', $importerBlock, $regSeg)) {
-                $metadata['registration_valid_date'] = $this->normalizeRegistrationAndDate($regSeg[1]);
+                $registration = $this->normalizeRegistrationAndDate($regSeg[1]);
+                if ($metadata['registration_valid_date'] === '' && $registration !== '') {
+                    $metadata['registration_valid_date'] = $registration;
+                }
             }
 
             $importerBlock = preg_replace('/^.*?7\.\s*Licence\s*No\.?[^\n)]*(?:\([^)]*\))?\s*/is', '', $importerBlock) ?? $importerBlock;
+            $importerBlock = preg_replace('/^[ \t]*[0-9]{6,}[ \t]*(?:\(\d{2}\/\d{2}\/\d{4}\))?[ \t]*\n/', '', $importerBlock) ?? $importerBlock;
             $importerClean = trim(preg_replace('/\s+/', ' ', $importerBlock) ?? '');
             $importerClean = ltrim($importerClean, " )\t\n\r\0\x0B");
             $metadata['importer'] = $importerClean;
@@ -1908,10 +1918,11 @@ class PdfController extends Controller
             $metadata['consignor'] = trim(preg_replace('/\s+/', ' ', $m[1]) ?? '');
         }
 
-        if (preg_match('/4\.\s*Last\s*Date\s*of\s*Import\s+8\.\s*Country\s*Whence\s*Consigned\s*\n?([^\n]+)/i', $normalizedText, $m)) {
-            if (preg_match('/(\d{2}\/\d{2}\/\d{4})\s+(.+)/', trim($m[1]), $parts)) {
-                $metadata['last_date_of_import'] = $parts[1];
-                $metadata['country_whence_consigned'] = trim($parts[2]);
+        if (preg_match('/4\.\s*Last\s*Date\s*of\s*Import\s+8\.\s*Country\s*Whence\s*Consigned\s*\n([^\n]*)/i', $normalizedText, $m)) {
+            $line = trim($m[1]);
+            if (preg_match('/^(?:(\d{2}\/\d{2}\/\d{4})(?:\s+|$))?(.*)$/', $line, $parts)) {
+                $metadata['last_date_of_import'] = trim($parts[1] ?? '');
+                $metadata['country_whence_consigned'] = trim($parts[2] ?? '');
             }
         }
 
@@ -1939,11 +1950,16 @@ class PdfController extends Controller
             }
         }
 
-        if (preg_match('/6\.\s*Place\/Port\s*of\s*Discharge\s+12\.\s*Total\s*CIF\s*Value\s*\(Kyats\)\s*\n?([^\n]+)/i', $normalizedText, $m)) {
-            if (preg_match('/(.+?)\s+([0-9,]+\.\d+)/', trim($m[1]), $parts)) {
-                $metadata['place_port_of_discharge'] = trim($parts[1]);
-                $metadata['total_cif_kyats'] = trim($parts[2]);
+        if (preg_match('/6\.\s*Place\/Port\s*of\s*Discharge\s+12\.\s*Total\s*CIF\s*Value\s*\(Kyats\)\s*\n([^\n]*)/i', $normalizedText, $m)) {
+            $line = trim($m[1]);
+            if (preg_match('/^(.+?)(?:\s+([0-9][0-9,]*(?:\.\d+)?))?$/', $line, $parts)) {
+                $metadata['place_port_of_discharge'] = trim($parts[1] ?? '');
+                $metadata['total_cif_kyats'] = trim($parts[2] ?? '');
             }
+        }
+
+        if (preg_match('/11\.\s*Value\s+([A-Z]{3})\b/i', $normalizedText, $m)) {
+            $metadata['value_currency'] = strtoupper($m[1]);
         }
 
         return $metadata;
