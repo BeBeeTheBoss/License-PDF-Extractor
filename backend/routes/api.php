@@ -8,6 +8,7 @@ use Illuminate\Support\Facades\Route;
 Route::post('/auth/login', [AuthController::class, 'login']);
 Route::get('/auth/me', [AuthController::class, 'me'])->middleware('admin.auth');
 Route::post('/auth/logout', [AuthController::class, 'logout'])->middleware('admin.auth');
+Route::get('/used-quantity-audit', [PdfController::class, 'auditUsedQuantities']);
 
 Route::middleware('admin.auth')->group(function () {
     Route::post('/upload', [PdfController::class, 'upload']);

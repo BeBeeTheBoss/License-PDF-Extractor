@@ -24,6 +24,7 @@ class User extends Authenticatable
         'visible',
         'oil_spreadsheet_id',
         'ygn_spreadsheet_id',
+        'mwd_spreadsheet_id',
     ];
 
     /**

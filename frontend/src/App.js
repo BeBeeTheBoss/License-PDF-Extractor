@@ -21,6 +21,18 @@ const toBackendUrl = (url) => {
 
 const AUTH_TOKEN_KEY = "pdf_extractor_admin_token";
 
+const fetchUsedQuantityAudit = async (signal) => {
+  const response = await fetch(`${API_BASE_URL}/api/used-quantity-audit`, {
+    headers: { Accept: "application/json" },
+    signal,
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(payload?.message || "Failed to load notifications.");
+  }
+  return payload;
+};
+
 const withTokenInUrl = (url, token) => {
   if (!url || !token) {
     return toBackendUrl(url || "");
@@ -62,6 +74,11 @@ function App() {
   const [fixSheetsUrl, setFixSheetsUrl] = useState("");
   const [fixDebug, setFixDebug] = useState(null);
   const [fixStatus, setFixStatus] = useState(null);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [notificationsLoading, setNotificationsLoading] = useState(false);
+  const [notificationsError, setNotificationsError] = useState("");
+  const [notificationItems, setNotificationItems] = useState([]);
+  const [notificationMeta, setNotificationMeta] = useState({ auditDate: "", targetDate: "", errors: [] });
   const insertFileInputRef = useRef(null);
   const updateFileInputRef = useRef(null);
 
@@ -100,6 +117,55 @@ function App() {
 
     verifyAuth();
   }, [authToken]);
+
+  useEffect(() => {
+    if (!isAuthenticated) {
+      setNotificationItems([]);
+      setNotificationsError("");
+      setNotificationMeta({ auditDate: "", targetDate: "", errors: [] });
+      return undefined;
+    }
+
+    const controller = new AbortController();
+    let timer;
+    setNotificationsLoading(true);
+    setNotificationsError("");
+    const frame = window.requestAnimationFrame(() => {
+      // Let the extractor paint first, then start the slower three-sheet audit.
+      timer = window.setTimeout(async () => {
+        try {
+          const payload = await fetchUsedQuantityAudit(controller.signal);
+          setNotificationItems(Array.isArray(payload?.data) ? payload.data : []);
+          setNotificationMeta({
+            auditDate: payload?.audit_date || "",
+            targetDate: payload?.target_last_date_of_import || "",
+            errors: Array.isArray(payload?.errors) ? payload.errors : [],
+          });
+        } catch (error) {
+          if (error?.name !== "AbortError") {
+            setNotificationsError(error.message || "Failed to load notifications.");
+          }
+        } finally {
+          if (!controller.signal.aborted) setNotificationsLoading(false);
+        }
+      }, 300);
+    });
+
+    return () => {
+      window.cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [isAuthenticated]);
+
+  useEffect(() => {
+    if (!notificationsOpen) return undefined;
+    const closeOnEscape = (event) => {
+      if (event.key === "Escape") setNotificationsOpen(false);
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [notificationsOpen]);
 
 
   const resetUiState = () => {
@@ -379,6 +445,20 @@ function App() {
               />
               <span>YGN</span>
             </label>
+            <label className={`doc-type-option ${documentType === "MWD" ? "active" : ""}`}>
+              <input
+                type="radio"
+                name={`documentType-${mode}`}
+                value="MWD"
+                checked={documentType === "MWD"}
+                onChange={(e) => {
+                  setDocumentType(e.target.value);
+                  clearFieldError("documentType");
+                  setSubmitError("");
+                }}
+              />
+              <span>MWD</span>
+            </label>
           </div>
           {fieldErrors.documentType && <p className="input-error">{fieldErrors.documentType}</p>}
         </div>
@@ -559,6 +639,144 @@ function App() {
     }
   };
 
+  const refreshNotifications = async () => {
+    setNotificationsLoading(true);
+    setNotificationsError("");
+    try {
+      const payload = await fetchUsedQuantityAudit();
+      setNotificationItems(Array.isArray(payload?.data) ? payload.data : []);
+      setNotificationMeta({
+        auditDate: payload?.audit_date || "",
+        targetDate: payload?.target_last_date_of_import || "",
+        errors: Array.isArray(payload?.errors) ? payload.errors : [],
+      });
+    } catch (error) {
+      setNotificationsError(error.message || "Failed to load notifications.");
+    } finally {
+      setNotificationsLoading(false);
+    }
+  };
+
+  const notificationButton = (
+    <button
+      type="button"
+      className={`notification-button ${notificationsLoading ? "is-loading" : ""}`}
+      onClick={() => setNotificationsOpen(true)}
+      aria-label={`Notifications${notificationItems.length ? ` (${notificationItems.length})` : ""}`}
+      aria-busy={notificationsLoading}
+    >
+      {notificationsLoading ? (
+        <span className="notification-button-spinner" aria-hidden="true" />
+      ) : (
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9" />
+          <path d="M10 21h4" />
+        </svg>
+      )}
+      <span>{notificationsLoading ? "Checking…" : "Notifications"}</span>
+      {!notificationsLoading && notificationItems.length > 0 && (
+        <span className="notification-badge" aria-hidden="true">
+          {notificationItems.length > 99 ? "99+" : notificationItems.length}
+        </span>
+      )}
+    </button>
+  );
+
+  const notificationModal = notificationsOpen && (
+    <div className="notification-modal" role="presentation" onMouseDown={() => setNotificationsOpen(false)}>
+      <section
+        className="notification-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="notification-title"
+        onMouseDown={(event) => event.stopPropagation()}
+      >
+        <div className="notification-dialog-header">
+          <div>
+            <span className="notification-kicker">Sheet audit</span>
+            <h2 id="notification-title">Notifications</h2>
+            {notificationMeta.targetDate && (
+              <p>Last Date of Import: {notificationMeta.targetDate}</p>
+            )}
+          </div>
+          <button
+            type="button"
+            className="notification-close"
+            onClick={() => setNotificationsOpen(false)}
+            aria-label="Close notifications"
+          >
+            ×
+          </button>
+        </div>
+
+        <div className="notification-dialog-body">
+          {notificationsLoading && (
+            <div className="notification-state" role="status">
+              <span className="notification-spinner" aria-hidden="true" />
+              <p>Checking OIL, YGN and MWD sheets…</p>
+            </div>
+          )}
+          {!notificationsLoading && notificationsError && (
+            <div className="notification-state notification-state-error">
+              <p>{notificationsError}</p>
+              <button type="button" onClick={refreshNotifications}>Try again</button>
+            </div>
+          )}
+          {!notificationsLoading && !notificationsError && notificationItems.length === 0 && (
+            <div className="notification-state notification-state-empty">
+              <span className="notification-empty-icon" aria-hidden="true">✓</span>
+              <h3>Everything looks clear</h3>
+              <p>No matching sheet notifications were found.</p>
+            </div>
+          )}
+          {!notificationsLoading && !notificationsError && notificationItems.length > 0 && (
+            <div className="notification-list">
+              {notificationItems.map((item, index) => (
+                <a
+                  className="notification-item"
+                  href={item.link}
+                  target="_blank"
+                  rel="noreferrer"
+                  key={`${item.document_type}-${item.sheet_name}-${item.document_no}-${index}`}
+                >
+                  <span className={`notification-type notification-type-${String(item.document_type).toLowerCase()}`}>
+                    {item.document_type}
+                  </span>
+                  <span className="notification-item-copy">
+                    <strong>{item.document_no || "Unknown document"}</strong>
+                    <span>Licence: {item.licence || "—"}</span>
+                    <small>
+                      {item.reason === "missing_used_quantity_column"
+                        ? "Used Quantity column is missing"
+                        : "Used Quantity contains a non-zero value"}
+                    </small>
+                  </span>
+                  <svg className="notification-open-icon" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M14 5h5v5" />
+                    <path d="m10 14 9-9" />
+                    <path d="M19 14v5H5V5h5" />
+                  </svg>
+                </a>
+              ))}
+            </div>
+          )}
+          {!notificationsLoading && notificationMeta.errors.length > 0 && (
+            <p className="notification-partial-warning">
+              Some sheets could not be checked. Refresh to try again.
+            </p>
+          )}
+        </div>
+
+        <div className="notification-dialog-footer">
+          <span>{notificationItems.length} notification{notificationItems.length === 1 ? "" : "s"}</span>
+          <button type="button" onClick={refreshNotifications} disabled={notificationsLoading}>
+            Refresh
+          </button>
+        </div>
+      </section>
+    </div>
+  );
+
   if (authChecking) {
     return (
       <main className="app-shell">
@@ -697,8 +915,10 @@ function App() {
                   Logout
                 </button>
               </div>
+              <div className="notification-anchor">{notificationButton}</div>
               {renderExtractorPage()}
             </div>
+            {notificationModal}
           </main>
         }
       />

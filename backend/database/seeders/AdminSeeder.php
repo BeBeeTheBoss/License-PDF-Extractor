@@ -17,6 +17,7 @@ class AdminSeeder extends Seeder
                 'visible' => filter_var(env('ADMIN_ONE_VISIBLE', true), FILTER_VALIDATE_BOOL),
                 'oil_spreadsheet_id' => env('ADMIN_ONE_OIL_SPREADSHEET_ID'),
                 'ygn_spreadsheet_id' => env('ADMIN_ONE_YGN_SPREADSHEET_ID'),
+                'mwd_spreadsheet_id' => env('ADMIN_ONE_MWD_SPREADSHEET_ID'),
             ],
             [
                 'name' => env('ADMIN_TWO_NAME', 'Admin Two'),
@@ -25,6 +26,7 @@ class AdminSeeder extends Seeder
                 'visible' => filter_var(env('ADMIN_TWO_VISIBLE', false), FILTER_VALIDATE_BOOL),
                 'oil_spreadsheet_id' => env('ADMIN_TWO_OIL_SPREADSHEET_ID'),
                 'ygn_spreadsheet_id' => env('ADMIN_TWO_YGN_SPREADSHEET_ID'),
+                'mwd_spreadsheet_id' => env('ADMIN_TWO_MWD_SPREADSHEET_ID'),
             ],
         ];
 

@@ -11,11 +11,44 @@ use Carbon\Carbon;
 
 class PdfController extends Controller
 {
+    private function adminSpreadsheetId($admin, string $documentType): string
+    {
+        $field = match ($documentType) {
+            'OIL' => 'oil_spreadsheet_id',
+            'YGN' => 'ygn_spreadsheet_id',
+            'MWD' => 'mwd_spreadsheet_id',
+            default => null,
+        };
+
+        return $field === null ? '' : trim((string) ($admin?->{$field} ?? ''));
+    }
+
+    private function configuredSpreadsheetId(string $documentType): string
+    {
+        $environmentKey = match ($documentType) {
+            'OIL' => 'GOOGLE_SHEETS_SPREADSHEET_ID_OIL',
+            'YGN' => 'GOOGLE_SHEETS_SPREADSHEET_ID_YGN',
+            'MWD' => 'GOOGLE_SHEETS_SPREADSHEET_ID_MWD',
+            default => null,
+        };
+
+        if ($environmentKey === null) {
+            return '';
+        }
+
+        $spreadsheetId = trim((string) env($environmentKey, ''));
+        if ($spreadsheetId !== '') {
+            return $spreadsheetId;
+        }
+
+        return trim((string) env("ADMIN_ONE_{$documentType}_SPREADSHEET_ID", ''));
+    }
+
     public function upload(Request $request)
     {
         $request->validate([
             'pdf' => 'required|mimes:pdf|max:10240',
-            'document_type' => 'required|in:OIL,YGN',
+            'document_type' => 'required|in:OIL,YGN,MWD',
             'operation_mode' => 'nullable|in:insert,update',
             'spreadsheet_id' => 'nullable|string|regex:/^[a-zA-Z0-9-_]+$/',
         ]);
@@ -23,9 +56,7 @@ class PdfController extends Controller
         $documentType = (string) $request->input('document_type');
         $operationMode = (string) $request->input('operation_mode', 'insert');
         $admin = $request->attributes->get('admin_user');
-        $adminSpreadsheetId = $documentType === 'OIL'
-            ? trim((string) ($admin?->oil_spreadsheet_id ?? ''))
-            : trim((string) ($admin?->ygn_spreadsheet_id ?? ''));
+        $adminSpreadsheetId = $this->adminSpreadsheetId($admin, $documentType);
 
         $path = $file->storeAs('pdfs', $file->getClientOriginalName());
 
@@ -41,7 +72,7 @@ class PdfController extends Controller
 
         $output = shell_exec($command);
 
-        $textPath = dirname($pdfPath).DIRECTORY_SEPARATOR.'extracted'.DIRECTORY_SEPARATOR.'extracted_text.txt';
+        $textPath = dirname($pdfPath) . DIRECTORY_SEPARATOR . 'extracted' . DIRECTORY_SEPARATOR . 'extracted_text.txt';
         $extractedText = is_file($textPath) ? (string) file_get_contents($textPath) : '';
         $sheetsResult = $this->appendExtractedTextToGoogleSheet(
             $documentType,
@@ -90,7 +121,7 @@ class PdfController extends Controller
     public function downloadExport(string $filename)
     {
         $safeFilename = basename($filename);
-        $path = 'exports/'.$safeFilename;
+        $path = 'exports/' . $safeFilename;
 
         if (! Storage::exists($path)) {
             abort(404, 'Export file not found.');
@@ -104,18 +135,14 @@ class PdfController extends Controller
     public function fixDocumentDates(Request $request)
     {
         $request->validate([
-            'document_type' => 'required|in:OIL,YGN',
+            'document_type' => 'required|in:OIL,YGN,MWD',
             'spreadsheet_id' => 'nullable|string|regex:/^[a-zA-Z0-9-_]+$/',
         ]);
 
         $documentType = (string) $request->input('document_type');
         $admin = $request->attributes->get('admin_user');
-        $adminSpreadsheetId = $documentType === 'OIL'
-            ? trim((string) ($admin?->oil_spreadsheet_id ?? ''))
-            : trim((string) ($admin?->ygn_spreadsheet_id ?? ''));
-        $typeSpecificSpreadsheetId = $documentType === 'OIL'
-            ? trim((string) env('GOOGLE_SHEETS_SPREADSHEET_ID_OIL', ''))
-            : trim((string) env('GOOGLE_SHEETS_SPREADSHEET_ID_YGN', ''));
+        $adminSpreadsheetId = $this->adminSpreadsheetId($admin, $documentType);
+        $typeSpecificSpreadsheetId = $this->configuredSpreadsheetId($documentType);
         $spreadsheetId = trim((string) (($adminSpreadsheetId !== '' ? $adminSpreadsheetId : $request->input('spreadsheet_id'))
             ?: ($typeSpecificSpreadsheetId !== '' ? $typeSpecificSpreadsheetId : config('services.google_sheets.spreadsheet_id'))));
         $sheetName = (string) config('services.google_sheets.sheet_name', 'Sheet1');
@@ -166,6 +193,255 @@ class PdfController extends Controller
         }
     }
 
+    public function auditUsedQuantities(Request $request)
+    {
+        $admin = $request->attributes->get('admin_user');
+        $auditDate = Carbon::now('Asia/Yangon')->startOfDay();
+        // $targetLastImportDate = $auditDate->copy()->subMonthNoOverflow();
+        $targetLastImportDate = Carbon::createFromFormat(
+            'd/m/Y',
+            '17/02/2026',
+            'Asia/Yangon'
+        )->startOfDay();
+        $serviceAccountEmail = (string) config('services.google_sheets.service_account_email');
+        $serviceAccountPrivateKey = (string) config('services.google_sheets.service_account_private_key');
+
+        if ($serviceAccountEmail === '' || $serviceAccountPrivateKey === '') {
+            return response()->json([
+                'message' => 'Google Sheets is not configured.',
+            ], 422);
+        }
+
+        try {
+            $accessToken = $this->fetchGoogleAccessToken($serviceAccountEmail, $serviceAccountPrivateKey);
+        } catch (\Throwable $e) {
+            return response()->json([
+                'message' => 'Google authentication failed: ' . $e->getMessage(),
+            ], 422);
+        }
+
+        $documents = [];
+        $errors = [];
+
+        foreach (['OIL', 'YGN', 'MWD'] as $documentType) {
+            $adminSpreadsheetId = $this->adminSpreadsheetId($admin, $documentType);
+            $configuredSpreadsheetId = $this->configuredSpreadsheetId($documentType);
+            $spreadsheetId = $adminSpreadsheetId !== ''
+                ? $adminSpreadsheetId
+                : ($configuredSpreadsheetId !== ''
+                    ? $configuredSpreadsheetId
+                    : trim((string) config('services.google_sheets.spreadsheet_id')));
+
+            if ($spreadsheetId === '') {
+                $errors[] = [
+                    'document_type' => $documentType,
+                    'message' => 'Spreadsheet ID is not configured.',
+                ];
+                continue;
+            }
+
+            try {
+                foreach (
+                    $this->auditSpreadsheetUsedQuantities(
+                        $accessToken,
+                        $spreadsheetId,
+                        $documentType,
+                        $targetLastImportDate
+                    ) as $document
+                ) {
+                    $documents[] = $document;
+                }
+            } catch (\Throwable $e) {
+                Log::warning('Used quantity audit failed', [
+                    'document_type' => $documentType,
+                    'error' => $e->getMessage(),
+                ]);
+                $errors[] = [
+                    'document_type' => $documentType,
+                    'message' => $e->getMessage(),
+                ];
+            }
+        }
+
+        return response()->json([
+            'status' => $errors === [] ? 'success' : 'partial',
+            'audit_date' => $auditDate->toDateString(),
+            'target_last_date_of_import' => $targetLastImportDate->toDateString(),
+            'count' => count($documents),
+            'data' => $documents,
+            'errors' => $errors,
+        ]);
+    }
+
+    private function auditSpreadsheetUsedQuantities(
+        string $accessToken,
+        string $spreadsheetId,
+        string $documentType,
+        Carbon $targetLastImportDate
+    ): array {
+        $results = [];
+        $seen = [];
+
+        foreach ($this->fetchSheetMetadata($accessToken, $spreadsheetId) as $sheet) {
+            $sheetTitle = (string) data_get($sheet, 'properties.title', '');
+            $sheetId = (int) data_get($sheet, 'properties.sheetId', 0);
+            if ($sheetTitle === '') {
+                continue;
+            }
+
+            $range = rawurlencode($sheetTitle . '!A:ZZ');
+            $response = Http::withToken($accessToken)->get(
+                "https://sheets.googleapis.com/v4/spreadsheets/{$spreadsheetId}/values/{$range}"
+            );
+            if (! $response->successful()) {
+                throw new \RuntimeException("Unable to read sheet tab {$sheetTitle}: " . $response->body());
+            }
+
+            $values = $response->json('values', []);
+            if (! is_array($values) || $values === []) {
+                continue;
+            }
+
+            $headerRows = $this->findDocumentTableHeaderRowIndexes($values);
+            $headerRows[] = count($values);
+
+            for ($block = 0; $block < count($headerRows) - 1; $block++) {
+                $headerRowIndex = $headerRows[$block];
+                $blockEnd = $headerRows[$block + 1] - 1;
+                $header = $values[$headerRowIndex] ?? [];
+                if (! is_array($header)) {
+                    continue;
+                }
+
+                $documentIndex = $this->findHeaderIndexLoose($header, ['documentno', 'docno', 'document no']);
+                $licenceIndex = $this->findHeaderIndexLoose($header, ['licence', 'license']);
+                $lastImportDateIndex = $this->findHeaderIndexLoose(
+                    $header,
+                    ['lastdateofimport', 'last date of import']
+                );
+                $usedQuantityIndex = $this->findHeaderIndexLoose(
+                    $header,
+                    ['usedquantity', 'used total quantity']
+                );
+                if ($documentIndex < 0 || $lastImportDateIndex < 0) {
+                    continue;
+                }
+
+                $documentsInBlock = [];
+                for ($rowIndex = $headerRowIndex + 1; $rowIndex <= $blockEnd; $rowIndex++) {
+                    $row = $values[$rowIndex] ?? [];
+                    if (! is_array($row)) {
+                        continue;
+                    }
+                    $lastImportDate = trim((string) ($row[$lastImportDateIndex] ?? ''));
+                    if (! $this->sheetDateMatches($lastImportDate, $targetLastImportDate)) {
+                        continue;
+                    }
+                    $documentNo = trim((string) ($row[$documentIndex] ?? ''));
+                    if ($documentNo === '' || strcasecmp($documentNo, 'Total Value') === 0) {
+                        continue;
+                    }
+                    if (! isset($documentsInBlock[$documentNo])) {
+                        $documentsInBlock[$documentNo] = [
+                            'first_row' => $rowIndex + 1,
+                            'licence' => trim((string) ($row[$licenceIndex] ?? '')),
+                            'last_date_of_import' => $targetLastImportDate->format('d/m/Y'),
+                            'has_non_zero_used_quantity' => false,
+                        ];
+                    }
+                    if ($usedQuantityIndex >= 0 && $this->isNonZeroQuantity($row[$usedQuantityIndex] ?? null)) {
+                        $documentsInBlock[$documentNo]['has_non_zero_used_quantity'] = true;
+                    }
+                }
+
+                foreach ($documentsInBlock as $documentNo => $state) {
+                    $reason = $usedQuantityIndex < 0
+                        ? 'missing_used_quantity_column'
+                        : ($state['has_non_zero_used_quantity'] ? 'non_zero_used_quantity' : null);
+                    if ($reason === null) {
+                        continue;
+                    }
+
+                    $dedupeKey = $documentType . '|' . $spreadsheetId . '|' . $sheetId . '|' . $documentNo;
+                    if (isset($seen[$dedupeKey])) {
+                        continue;
+                    }
+                    $seen[$dedupeKey] = true;
+                    $rowNumber = (int) $state['first_row'];
+                    $results[] = [
+                        'document_type' => $documentType,
+                        'document_no' => $documentNo,
+                        'licence' => $state['licence'],
+                        'last_date_of_import' => $state['last_date_of_import'],
+                        'reason' => $reason,
+                        'sheet_name' => $sheetTitle,
+                        'row' => $rowNumber,
+                        'link' => "https://docs.google.com/spreadsheets/d/{$spreadsheetId}/edit#gid={$sheetId}&range=A{$rowNumber}",
+                    ];
+                }
+            }
+        }
+
+        return $results;
+    }
+
+    private function sheetDateMatches(string $value, Carbon $target): bool
+    {
+        $value = trim($value);
+        if ($value === '') {
+            return false;
+        }
+
+        foreach (['!d/m/Y', '!j/n/Y', '!Y-m-d', '!Y/m/d', '!M j Y', '!M j, Y', '!F j Y', '!F j, Y'] as $format) {
+            try {
+                $date = Carbon::createFromFormat($format, $value, 'Asia/Yangon');
+                if ($date !== false && $date->toDateString() === $target->toDateString()) {
+                    return true;
+                }
+            } catch (\Throwable) {
+                // Try the next known Google Sheets display format.
+            }
+        }
+
+        return false;
+    }
+
+    private function isNonZeroQuantity($value): bool
+    {
+        $normalized = str_replace([',', "'", ' '], '', trim((string) $value));
+        if ($normalized === '') {
+            return false;
+        }
+        if (is_numeric($normalized)) {
+            return abs((float) $normalized) > 0.0000001;
+        }
+
+        return true;
+    }
+
+    private function findDocumentTableHeaderRowIndexes(array $values): array
+    {
+        $indexes = [];
+        foreach ($values as $index => $row) {
+            if (! is_array($row)) {
+                continue;
+            }
+            $documentIndex = $this->findHeaderIndexLoose($row, ['documentno', 'docno', 'document no']);
+            $descriptionIndex = $this->findHeaderIndexLoose(
+                $row,
+                ['descriptionofgoods', 'description']
+            );
+            $hsCodeIndex = $this->findHeaderIndexLoose($row, ['hscode', 'hs code']);
+            $licenceIndex = $this->findHeaderIndexLoose($row, ['licence', 'license']);
+
+            if ($documentIndex >= 0 && $descriptionIndex >= 0 && ($hsCodeIndex >= 0 || $licenceIndex >= 0)) {
+                $indexes[] = (int) $index;
+            }
+        }
+
+        return $indexes;
+    }
+
     private function appendExtractedTextToGoogleSheet(
         string $documentType,
         string $fileName,
@@ -173,11 +449,8 @@ class PdfController extends Controller
         string $text,
         ?string $overrideSpreadsheetId = null,
         string $operationMode = 'insert'
-    ): array
-    {
-        $typeSpecificSpreadsheetId = $documentType === 'OIL'
-            ? trim((string) env('GOOGLE_SHEETS_SPREADSHEET_ID_OIL', ''))
-            : trim((string) env('GOOGLE_SHEETS_SPREADSHEET_ID_YGN', ''));
+    ): array {
+        $typeSpecificSpreadsheetId = $this->configuredSpreadsheetId($documentType);
         $spreadsheetId = trim((string) ($overrideSpreadsheetId
             ?: ($typeSpecificSpreadsheetId !== '' ? $typeSpecificSpreadsheetId : config('services.google_sheets.spreadsheet_id'))));
         $sheetName = (string) config('services.google_sheets.sheet_name', 'Sheet1');
@@ -204,7 +477,7 @@ class PdfController extends Controller
                 $created = $this->createSpreadsheet(
                     $accessToken,
                     $sheetName,
-                    "{$documentType} Extract - {$fileName} - ".now()->format('Y-m-d H:i:s')
+                    "{$documentType} Extract - {$fileName} - " . now()->format('Y-m-d H:i:s')
                 );
                 $spreadsheetId = $created['spreadsheet_id'];
                 $spreadsheetUrl = $created['spreadsheet_url'];
@@ -215,7 +488,7 @@ class PdfController extends Controller
                 }
             }
 
-            if ($operationMode === 'update' && in_array($documentType, ['OIL', 'YGN'], true)) {
+            if ($operationMode === 'update' && in_array($documentType, ['OIL', 'YGN', 'MWD'], true)) {
                 $usageUpdate = $this->extractOilUsageUpdateRows($text);
                 if ($usageUpdate['license_no'] !== '' && $usageUpdate['rows'] !== []) {
                     $metadata = $this->extractDocumentMetadata($text);
@@ -246,7 +519,7 @@ class PdfController extends Controller
                 }
             }
 
-            if (in_array($documentType, ['OIL', 'YGN'], true)) {
+            if (in_array($documentType, ['OIL', 'YGN', 'MWD'], true)) {
                 $oilRows = $this->extractOilRows($text);
                 if ($oilRows === []) {
                     return [
@@ -279,7 +552,7 @@ class PdfController extends Controller
                     }
                 }
                 $exchangeInfo = $this->fetchExchangeRatesToUsdRows();
-                $sheetAppendRange = rawurlencode($targetSheetName.'!A:S');
+                $sheetAppendRange = rawurlencode($targetSheetName . '!A:S');
                 $values = [];
                 if ($operationMode === 'insert' && (!($exchangeInfo['ok'] ?? false) || $exchangeInfo['rows'] === [])) {
                     throw new \RuntimeException('Exchange rate API is unavailable. Please try again.');
@@ -334,7 +607,7 @@ class PdfController extends Controller
                     'Unit Code',
                     'Unit Price',
                     'Quantity',
-                    'Value('.$metadata['value_currency'].')',
+                    'Value(' . $metadata['value_currency'] . ')',
                 ];
                 foreach ($oilRows as $row) {
                     $values[] = [
@@ -391,7 +664,7 @@ class PdfController extends Controller
                     $sheetAppendRange
                 );
             } else {
-                $sheetAppendRange = rawurlencode($sheetName.'!A:E');
+                $sheetAppendRange = rawurlencode($sheetName . '!A:E');
                 $textForSheet = mb_substr(trim($text), 0, 49000);
                 $response = $this->writeRowsToGoogleSheet(
                     $accessToken,
@@ -410,13 +683,13 @@ class PdfController extends Controller
             }
 
             if (! $response->successful()) {
-                throw new \RuntimeException('Google Sheets write failed: '.$response->body());
+                throw new \RuntimeException('Google Sheets write failed: ' . $response->body());
             }
 
             return [
                 'status' => 'success',
-                'message' => in_array($documentType, ['OIL', 'YGN'], true)
-                    ? "{$documentType} table ".($operationMode === 'update' ? 'updated in' : 'saved to').' Google Sheets.'
+                'message' => in_array($documentType, ['OIL', 'YGN', 'MWD'], true)
+                    ? "{$documentType} table " . ($operationMode === 'update' ? 'updated in' : 'saved to') . ' Google Sheets.'
                     : 'Extracted text saved to Google Sheets.',
                 'spreadsheet_url' => $spreadsheetUrl,
             ];
@@ -445,7 +718,7 @@ class PdfController extends Controller
         ]);
 
         if (! $response->successful()) {
-            throw new \RuntimeException('Google Sheets create failed: '.$response->body());
+            throw new \RuntimeException('Google Sheets create failed: ' . $response->body());
         }
 
         $spreadsheetId = (string) $response->json('spreadsheetId');
@@ -512,7 +785,7 @@ class PdfController extends Controller
                     ) {
                         break;
                     }
-                    $description .= ($description === '' ? '' : ' ').$descLine;
+                    $description .= ($description === '' ? '' : ' ') . $descLine;
                     $j++;
                 }
             }
@@ -558,13 +831,13 @@ class PdfController extends Controller
         string $licenseNo,
         array $usageRows
     ): int {
-        $sheetRange = rawurlencode($sheetName.'!A:ZZ');
+        $sheetRange = rawurlencode($sheetName . '!A:ZZ');
         $fetchResponse = Http::withToken($accessToken)->get(
             "https://sheets.googleapis.com/v4/spreadsheets/{$spreadsheetId}/values/{$sheetRange}"
         );
 
         if (! $fetchResponse->successful()) {
-            throw new \RuntimeException('Google Sheets read failed: '.$fetchResponse->body());
+            throw new \RuntimeException('Google Sheets read failed: ' . $fetchResponse->body());
         }
 
         $values = $fetchResponse->json('values', []);
@@ -648,7 +921,7 @@ class PdfController extends Controller
         }
 
         $tableValues = $values;
-        $updateStartRange = rawurlencode($sheetName.'!A1');
+        $updateStartRange = rawurlencode($sheetName . '!A1');
         $updateResponse = Http::withToken($accessToken)->put(
             "https://sheets.googleapis.com/v4/spreadsheets/{$spreadsheetId}/values/{$updateStartRange}?valueInputOption=RAW",
             [
@@ -658,7 +931,7 @@ class PdfController extends Controller
         );
 
         if (! $updateResponse->successful()) {
-            throw new \RuntimeException('Google Sheets update failed: '.$updateResponse->body());
+            throw new \RuntimeException('Google Sheets update failed: ' . $updateResponse->body());
         }
 
         if ($updatedCount === 0 && ! $columnsAdded) {
@@ -756,7 +1029,7 @@ class PdfController extends Controller
             return '';
         }
 
-        return $license.'|'.$hs.'|'.$desc;
+        return $license . '|' . $hs . '|' . $desc;
     }
 
     private function findBestUsageMatch(array $usageRows, string $rowHscode, string $rowDescription): ?array
@@ -873,16 +1146,16 @@ class PdfController extends Controller
         string $appendRange
     ) {
         if ($operationMode === 'update') {
-            $clearRange = rawurlencode($sheetName.'!A:Z');
+            $clearRange = rawurlencode($sheetName . '!A:Z');
             $clearResponse = Http::withToken($accessToken)->post(
                 "https://sheets.googleapis.com/v4/spreadsheets/{$spreadsheetId}/values/{$clearRange}:clear",
                 (object) []
             );
             if (! $clearResponse->successful()) {
-                throw new \RuntimeException('Google Sheets clear failed: '.$clearResponse->body());
+                throw new \RuntimeException('Google Sheets clear failed: ' . $clearResponse->body());
             }
 
-            $updateRange = rawurlencode($sheetName.'!A1');
+            $updateRange = rawurlencode($sheetName . '!A1');
             return Http::withToken($accessToken)->put(
                 "https://sheets.googleapis.com/v4/spreadsheets/{$spreadsheetId}/values/{$updateRange}?valueInputOption=RAW",
                 [
@@ -906,13 +1179,13 @@ class PdfController extends Controller
         string $spreadsheetId,
         string $sheetName
     ): array {
-        $sheetRange = rawurlencode($sheetName.'!A:ZZ');
+        $sheetRange = rawurlencode($sheetName . '!A:ZZ');
         $fetchResponse = Http::withToken($accessToken)->get(
             "https://sheets.googleapis.com/v4/spreadsheets/{$spreadsheetId}/values/{$sheetRange}"
         );
 
         if (! $fetchResponse->successful()) {
-            throw new \RuntimeException('Google Sheets read failed: '.$fetchResponse->body());
+            throw new \RuntimeException('Google Sheets read failed: ' . $fetchResponse->body());
         }
 
         $values = $fetchResponse->json('values', []);
@@ -1042,7 +1315,7 @@ class PdfController extends Controller
         }
 
         $tableValues = $values;
-        $updateStartRange = rawurlencode($sheetName.'!A1');
+        $updateStartRange = rawurlencode($sheetName . '!A1');
         $updateResponse = Http::withToken($accessToken)->put(
             "https://sheets.googleapis.com/v4/spreadsheets/{$spreadsheetId}/values/{$updateStartRange}?valueInputOption=RAW",
             [
@@ -1052,7 +1325,7 @@ class PdfController extends Controller
         );
 
         if (! $updateResponse->successful()) {
-            throw new \RuntimeException('Google Sheets update failed: '.$updateResponse->body());
+            throw new \RuntimeException('Google Sheets update failed: ' . $updateResponse->body());
         }
 
         $splitResult = $this->splitSheetByDocumentDate($accessToken, $spreadsheetId, $values, $headerRows);
@@ -1199,7 +1472,7 @@ class PdfController extends Controller
             "https://sheets.googleapis.com/v4/spreadsheets/{$spreadsheetId}?fields=sheets.properties"
         );
         if (! $response->successful()) {
-            throw new \RuntimeException('Google Sheets metadata read failed: '.$response->body());
+            throw new \RuntimeException('Google Sheets metadata read failed: ' . $response->body());
         }
 
         return (array) $response->json('sheets', []);
@@ -1222,12 +1495,12 @@ class PdfController extends Controller
             return false;
         }
 
-        $range = rawurlencode($onlyTitle.'!A1:Z');
+        $range = rawurlencode($onlyTitle . '!A1:Z');
         $valuesResponse = Http::withToken($accessToken)->get(
             "https://sheets.googleapis.com/v4/spreadsheets/{$spreadsheetId}/values/{$range}"
         );
         if (! $valuesResponse->successful()) {
-            throw new \RuntimeException('Google Sheets values read failed: '.$valuesResponse->body());
+            throw new \RuntimeException('Google Sheets values read failed: ' . $valuesResponse->body());
         }
         $values = $valuesResponse->json('values', []);
         if (is_array($values) && $values !== []) {
@@ -1252,7 +1525,7 @@ class PdfController extends Controller
         );
 
         if (! $renameResponse->successful()) {
-            throw new \RuntimeException('Google Sheets renameSheet failed: '.$renameResponse->body());
+            throw new \RuntimeException('Google Sheets renameSheet failed: ' . $renameResponse->body());
         }
 
         return true;
@@ -1282,7 +1555,7 @@ class PdfController extends Controller
         );
 
         if (! $addResponse->successful()) {
-            throw new \RuntimeException('Google Sheets addSheet failed: '.$addResponse->body());
+            throw new \RuntimeException('Google Sheets addSheet failed: ' . $addResponse->body());
         }
     }
 
@@ -1291,7 +1564,7 @@ class PdfController extends Controller
         if ($sheetTitles === []) {
             return;
         }
-        $ranges = array_map(fn ($title) => "{$title}!A:ZZ", $sheetTitles);
+        $ranges = array_map(fn($title) => "{$title}!A:ZZ", $sheetTitles);
         $clearResponse = Http::withToken($accessToken)->post(
             "https://sheets.googleapis.com/v4/spreadsheets/{$spreadsheetId}/values:batchClear",
             [
@@ -1300,7 +1573,7 @@ class PdfController extends Controller
         );
 
         if (! $clearResponse->successful()) {
-            throw new \RuntimeException('Google Sheets batchClear failed: '.$clearResponse->body());
+            throw new \RuntimeException('Google Sheets batchClear failed: ' . $clearResponse->body());
         }
     }
 
@@ -1309,8 +1582,7 @@ class PdfController extends Controller
         string $spreadsheetId,
         array $documentSheets,
         array $exchangeBlock
-    ): void
-    {
+    ): void {
         if ($documentSheets === []) {
             return;
         }
@@ -1340,7 +1612,7 @@ class PdfController extends Controller
         );
 
         if (! $writeResponse->successful()) {
-            throw new \RuntimeException('Google Sheets batchUpdate failed: '.$writeResponse->body());
+            throw new \RuntimeException('Google Sheets batchUpdate failed: ' . $writeResponse->body());
         }
     }
 
@@ -1547,7 +1819,7 @@ class PdfController extends Controller
         ]);
 
         if (! $response->successful()) {
-            throw new \RuntimeException('OAuth token request failed: '.$response->body());
+            throw new \RuntimeException('OAuth token request failed: ' . $response->body());
         }
 
         $accessToken = (string) $response->json('access_token');
@@ -1570,7 +1842,7 @@ class PdfController extends Controller
         );
 
         if (! $response->successful()) {
-            throw new \RuntimeException('Google Drive share failed: '.$response->body());
+            throw new \RuntimeException('Google Drive share failed: ' . $response->body());
         }
     }
 
@@ -1579,7 +1851,7 @@ class PdfController extends Controller
         $header = ['alg' => 'RS256', 'typ' => 'JWT'];
         $encodedHeader = $this->base64UrlEncode(json_encode($header, JSON_UNESCAPED_SLASHES));
         $encodedClaims = $this->base64UrlEncode(json_encode($claims, JSON_UNESCAPED_SLASHES));
-        $unsignedToken = $encodedHeader.'.'.$encodedClaims;
+        $unsignedToken = $encodedHeader . '.' . $encodedClaims;
 
         $signature = '';
         $ok = openssl_sign($unsignedToken, $signature, $privateKey, OPENSSL_ALGO_SHA256);
@@ -1587,7 +1859,7 @@ class PdfController extends Controller
             throw new \RuntimeException('Failed to sign JWT for Google OAuth.');
         }
 
-        return $unsignedToken.'.'.$this->base64UrlEncode($signature);
+        return $unsignedToken . '.' . $this->base64UrlEncode($signature);
     }
 
     private function base64UrlEncode(string $value): string
@@ -1600,22 +1872,21 @@ class PdfController extends Controller
         string $fileName,
         string $storedPath,
         string $text
-    ): array
-    {
+    ): array {
         try {
             $filename = sprintf(
                 'sheet_export_%s_%s.csv',
                 now()->format('Ymd_His'),
                 Str::lower(Str::random(6))
             );
-            $path = 'exports/'.$filename;
+            $path = 'exports/' . $filename;
 
             $stream = fopen('php://temp', 'r+');
             if ($stream === false) {
                 throw new \RuntimeException('Failed to create CSV stream.');
             }
 
-            if (in_array($documentType, ['OIL', 'YGN'], true)) {
+            if (in_array($documentType, ['OIL', 'YGN', 'MWD'], true)) {
                 $oilRows = $this->extractOilRows($text);
                 if ($oilRows === []) {
                     throw new \RuntimeException("No {$documentType} table rows found for CSV export.");
@@ -1652,7 +1923,7 @@ class PdfController extends Controller
                     'Unit Code',
                     'Unit Price',
                     'Quantity',
-                    'Value('.$metadata['value_currency'].')',
+                    'Value(' . $metadata['value_currency'] . ')',
                 ]);
 
                 foreach ($oilRows as $row) {
@@ -1848,7 +2119,7 @@ class PdfController extends Controller
             }
 
             if ($inDescription || $appendToDescription) {
-                $current['description'] .= ($current['description'] === '' ? '' : ' ').$line;
+                $current['description'] .= ($current['description'] === '' ? '' : ' ') . $line;
             }
         }
 
@@ -2205,5 +2476,4 @@ class PdfController extends Controller
         $clean = preg_replace('/[\x00-\x1F\x7F]/u', ' ', $clean) ?? $clean;
         return trim(preg_replace('/\s+/', ' ', $clean) ?? $clean);
     }
-
 }

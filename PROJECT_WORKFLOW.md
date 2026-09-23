@@ -5,7 +5,7 @@ This document summarizes how the PDF‑Extractor project works end‑to‑end an
 ## High‑Level Flow
 
 1. User logs in (frontend) and chooses:
-   - Document Type: `OIL` or `YGN`
+   - Document Type: `OIL`, `YGN`, or `MWD`
    - Operation Mode: `insert` or `update`
    - Optional: Spreadsheet ID override
 2. User uploads a PDF.
@@ -37,7 +37,7 @@ File: `backend/app/Http/Controllers/PdfController.php`
 - Route: `POST /api/upload`
 - Validates:
   - PDF file
-  - `document_type` in `OIL | YGN`
+  - `document_type` in `OIL | YGN | MWD`
   - `operation_mode` in `insert | update`
 - Runs OCR extraction script (`pdf_extractor.py`).
 - Reads `extracted_text.txt`.
@@ -111,12 +111,24 @@ Key methods:
     - Data rows
     - Total row
 
+### 7) Used Quantity Audit
+
+- Endpoint: `GET /api/used-quantity-audit`
+- Public endpoint; authentication is not required.
+- Only checks rows whose `Last Date of Import` is exactly one calendar month
+  before the API call date (using the Asia/Yangon timezone).
+- Scans every tab in the configured `OIL`, `YGN`, and `MWD` spreadsheets.
+- Returns document numbers whose table block either has no `Used Quantity`
+  column or contains at least one non-zero used quantity.
+- Each result includes a direct link to the matching row in Google Sheets.
+
 ## Google Sheets Integration
 
 - Sheets API v4 with service account.
 - Spreadsheet IDs are separated by document type:
   - `GOOGLE_SHEETS_SPREADSHEET_ID_OIL`
   - `GOOGLE_SHEETS_SPREADSHEET_ID_YGN`
+  - `GOOGLE_SHEETS_SPREADSHEET_ID_MWD`
 
 - Batch operations used to reduce quota usage:
   - `values:batchClear`
@@ -143,4 +155,3 @@ Key methods:
 - `splitSheetByDocumentDate()`
 - `applyOilUsageUpdateToGoogleSheet()`
 - `fixDocumentDates()`
-
