@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use Illuminate\Http\Client\Pool;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -281,23 +282,17 @@ class PdfController extends Controller
     ): array {
         $results = [];
         $seen = [];
+        $sheetPayloads = $this->fetchAuditSheetPayloads($accessToken, $spreadsheetId);
 
-        foreach ($this->fetchSheetMetadata($accessToken, $spreadsheetId) as $sheet) {
+        foreach ($sheetPayloads as $sheetPayload) {
+            $sheet = $sheetPayload['sheet'];
             $sheetTitle = (string) data_get($sheet, 'properties.title', '');
             $sheetId = (int) data_get($sheet, 'properties.sheetId', 0);
             if ($sheetTitle === '') {
                 continue;
             }
 
-            $range = rawurlencode($sheetTitle . '!A:ZZ');
-            $response = Http::withToken($accessToken)->get(
-                "https://sheets.googleapis.com/v4/spreadsheets/{$spreadsheetId}/values/{$range}"
-            );
-            if (! $response->successful()) {
-                throw new \RuntimeException("Unable to read sheet tab {$sheetTitle}: " . $response->body());
-            }
-
-            $values = $response->json('values', []);
+            $values = $sheetPayload['values'];
             if (! is_array($values) || $values === []) {
                 continue;
             }
@@ -404,6 +399,54 @@ class PdfController extends Controller
         }
 
         return false;
+    }
+
+    private function fetchAuditSheetPayloads(string $accessToken, string $spreadsheetId): array
+    {
+        $payloads = [];
+        $sheets = $this->fetchSheetMetadata($accessToken, $spreadsheetId);
+
+        foreach (array_chunk($sheets, 8, true) as $sheetChunk) {
+            $responses = Http::pool(function (Pool $pool) use ($sheetChunk, $accessToken, $spreadsheetId) {
+                $requests = [];
+                foreach ($sheetChunk as $sheetIndex => $sheet) {
+                    $sheetTitle = (string) data_get($sheet, 'properties.title', '');
+                    if ($sheetTitle === '') {
+                        continue;
+                    }
+                    $range = rawurlencode($sheetTitle.'!A:ZZ');
+                    $requests[] = $pool
+                        ->as('sheet_'.$sheetIndex)
+                        ->withToken($accessToken)
+                        ->connectTimeout(5)
+                        ->timeout(20)
+                        ->get("https://sheets.googleapis.com/v4/spreadsheets/{$spreadsheetId}/values/{$range}");
+                }
+
+                return $requests;
+            });
+
+            foreach ($sheetChunk as $sheetIndex => $sheet) {
+                $sheetTitle = (string) data_get($sheet, 'properties.title', '');
+                if ($sheetTitle === '') {
+                    continue;
+                }
+                $response = $responses['sheet_'.$sheetIndex] ?? null;
+                if ($response instanceof \Throwable) {
+                    throw new \RuntimeException("Unable to read sheet tab {$sheetTitle}: ".$response->getMessage());
+                }
+                if ($response === null || ! $response->successful()) {
+                    $message = $response === null ? 'No response received.' : $response->body();
+                    throw new \RuntimeException("Unable to read sheet tab {$sheetTitle}: {$message}");
+                }
+                $payloads[] = [
+                    'sheet' => $sheet,
+                    'values' => $response->json('values', []),
+                ];
+            }
+        }
+
+        return $payloads;
     }
 
     private function isNonZeroQuantity($value): bool
