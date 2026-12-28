@@ -74,6 +74,7 @@ class DataEntryController extends Controller
             'entry_type' => ['required', 'string', Rule::in(self::ENTRY_TYPES)],
             'importer_name' => ['nullable', 'string', 'max:255'],
             'bl_no' => ['required', 'string', 'max:255'],
+            'license_no' => ['nullable', 'string', 'max:255'],
             'product_name' => ['required', 'string', 'max:255'],
             'sea_shipment_size' => ['nullable', 'string', 'in:20,40', 'required_with:sea_shipment_qty'],
             'sea_shipment_qty' => ['nullable', 'integer', 'min:1', 'required_with:sea_shipment_size'],
@@ -109,6 +110,7 @@ class DataEntryController extends Controller
             'entries.*.entry_type' => ['required', 'string', Rule::in(self::ENTRY_TYPES)],
             'entries.*.importer_name' => ['nullable', 'string', 'max:255'],
             'entries.*.bl_no' => ['required', 'string', 'max:255'],
+            'entries.*.license_no' => ['nullable', 'string', 'max:255'],
             'entries.*.product_name' => ['required', 'string', 'max:255'],
             'entries.*.sea_shipment_size' => ['nullable', 'string', 'in:20,40', 'required_with:entries.*.sea_shipment_qty'],
             'entries.*.sea_shipment_qty' => ['nullable', 'integer', 'min:1', 'required_with:entries.*.sea_shipment_size'],
@@ -121,6 +123,7 @@ class DataEntryController extends Controller
         ]);
 
         $entries = collect($validated['entries'])->map(function ($entry) {
+            $entry['license_no'] = $entry['license_no'] ?? null;
             foreach (['entry_type', 'importer_name', 'bl_no', 'product_name', 'file_status', 'remark', 'pi_no'] as $field) {
                 if (array_key_exists($field, $entry) && is_string($entry[$field])) {
                     $entry[$field] = trim($entry[$field]);
@@ -155,6 +158,7 @@ class DataEntryController extends Controller
             'entry_type' => ['required', 'string', Rule::in(self::ENTRY_TYPES)],
             'importer_name' => ['nullable', 'string', 'max:255'],
             'bl_no' => ['required', 'string', 'max:255'],
+            'license_no' => ['nullable', 'string', 'max:255'],
             'product_name' => ['required', 'string', 'max:255'],
             'sea_shipment_size' => ['nullable', 'string', 'in:20,40', 'required_with:sea_shipment_qty'],
             'sea_shipment_qty' => ['nullable', 'integer', 'min:1', 'required_with:sea_shipment_size'],

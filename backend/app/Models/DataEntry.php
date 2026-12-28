@@ -10,6 +10,7 @@ class DataEntry extends Model
         'entry_type',
         'importer_name',
         'bl_no',
+        'license_no',
         'product_name',
         'sea_shipment_size',
         'sea_shipment_qty',
