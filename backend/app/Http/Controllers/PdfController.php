@@ -198,12 +198,12 @@ class PdfController extends Controller
     {
         $admin = $request->attributes->get('admin_user');
         $auditDate = Carbon::now('Asia/Yangon')->startOfDay();
-        // $targetLastImportDate = $auditDate->copy()->subMonthNoOverflow();
-        $targetLastImportDate = Carbon::createFromFormat(
-            'd/m/Y',
-            '17/02/2026',
-            'Asia/Yangon'
-        )->startOfDay();
+        $targetLastImportDate = $auditDate->copy()->subMonthNoOverflow();
+        // $targetLastImportDate = Carbon::createFromFormat(
+        //     'd/m/Y',
+        //     '17/02/2026',
+        //     'Asia/Yangon'
+        // )->startOfDay();
         $serviceAccountEmail = (string) config('services.google_sheets.service_account_email');
         $serviceAccountPrivateKey = (string) config('services.google_sheets.service_account_private_key');
 
