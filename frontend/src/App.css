@@ -731,6 +731,10 @@ body {
   min-width: 220px;
 }
 
+.col-license {
+  min-width: 140px;
+}
+
 .col-qty {
   width: 90px;
 }

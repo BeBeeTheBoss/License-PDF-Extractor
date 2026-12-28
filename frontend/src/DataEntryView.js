@@ -47,6 +47,7 @@ const emptyRow = {
   entry_type: "",
   importer_name: "",
   bl_no: "",
+  license_no: "",
   product_name: "",
   sea_shipment_size: "",
   sea_shipment_qty: "",
@@ -62,6 +63,7 @@ const normalizeRow = (row) => ({
   entry_type: row.entry_type,
   importer_name: row.importer_name,
   bl_no: row.bl_no.trim(),
+  license_no: row.license_no.trim() || null,
   product_name: row.product_name.trim(),
   sea_shipment_size: row.sea_shipment_size || null,
   sea_shipment_qty: row.sea_shipment_qty ? Number(row.sea_shipment_qty) : null,
@@ -141,6 +143,7 @@ function DataEntryView({ apiBaseUrl, authToken, onUnauthorized, onBack }) {
           entry_type: entry.entry_type || "",
           importer_name: entry.importer_name || "",
           bl_no: entry.bl_no || "",
+          license_no: entry.license_no || "",
           product_name: entry.product_name || "",
           sea_shipment_size: entry.sea_shipment_size || "",
           sea_shipment_qty: entry.sea_shipment_qty || "",
@@ -219,6 +222,7 @@ function DataEntryView({ apiBaseUrl, authToken, onUnauthorized, onBack }) {
     !row.entry_type &&
     !row.importer_name &&
     !row.bl_no &&
+    !row.license_no &&
     !row.product_name &&
     !row.sea_shipment_size &&
     !row.sea_shipment_qty &&
@@ -434,6 +438,7 @@ function DataEntryView({ apiBaseUrl, authToken, onUnauthorized, onBack }) {
           row.entry_type,
           row.importer_name,
           row.bl_no,
+          row.license_no,
           row.product_name,
           row.file_status,
           row.pi_no,
@@ -680,6 +685,7 @@ function DataEntryView({ apiBaseUrl, authToken, onUnauthorized, onBack }) {
       "Type",
       "Importer Name",
       "BL No",
+      "License No",
       "Product",
       "Cont Type",
       "Qty",
@@ -696,6 +702,7 @@ function DataEntryView({ apiBaseUrl, authToken, onUnauthorized, onBack }) {
         row.entry_type || "",
         row.importer_name || "",
         row.bl_no || "",
+        row.license_no || "",
         row.product_name || "",
         row.sea_shipment_size || "",
         row.sea_shipment_qty || "",
@@ -822,7 +829,7 @@ function DataEntryView({ apiBaseUrl, authToken, onUnauthorized, onBack }) {
               <span>Search</span>
               <input
                 type="search"
-                placeholder="BL No, product, PI, remark..."
+                placeholder="BL No, License No, product, PI, remark..."
                 value={filters.query}
                 onChange={(e) => setFilters((prev) => ({ ...prev, query: e.target.value }))}
               />
@@ -844,6 +851,7 @@ function DataEntryView({ apiBaseUrl, authToken, onUnauthorized, onBack }) {
                 <th>
                   BL No <span className="required-mark">*</span>
                 </th>
+                <th className="col-license">License No</th>
                 <th className="col-product">
                   Product <span className="required-mark">*</span>
                 </th>
@@ -867,7 +875,7 @@ function DataEntryView({ apiBaseUrl, authToken, onUnauthorized, onBack }) {
             <tbody>
               {filteredEntries.length === 0 && !entriesLoading ? (
                 <tr>
-                  <td colSpan="14" className="empty-cell">
+                  <td colSpan="15" className="empty-cell">
                     No saved entries.
                   </td>
                 </tr>
@@ -954,6 +962,15 @@ function DataEntryView({ apiBaseUrl, authToken, onUnauthorized, onBack }) {
                           type="text"
                           value={row.bl_no || ""}
                           onChange={(e) => updateEditingEntry(entry.id, "bl_no", e.target.value)}
+                        />
+                      </td>
+                      <td className="col-license">
+                        <input
+                          type="text"
+                          aria-label="License No"
+                          maxLength={255}
+                          value={row.license_no || ""}
+                          onChange={(e) => updateEditingEntry(entry.id, "license_no", e.target.value)}
                         />
                       </td>
                       <td className="col-product">
@@ -1118,6 +1135,16 @@ function DataEntryView({ apiBaseUrl, authToken, onUnauthorized, onBack }) {
                         onChange={(e) => updateRow(index, "bl_no", e.target.value)}
                       />
                       {error.bl_no && <span className="cell-error">{error.bl_no}</span>}
+                    </td>
+                    <td className="col-license">
+                      <input
+                        type="text"
+                        aria-label="License No"
+                        maxLength={255}
+                        value={row.license_no}
+                        onChange={(e) => updateRow(index, "license_no", e.target.value)}
+                      />
+                      {error.license_no && <span className="cell-error">{error.license_no}</span>}
                     </td>
                     <td className="col-product">
                       <div className="product-input-wrap">
